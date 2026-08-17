@@ -2,9 +2,9 @@ setwd( "/Users/marianiedernhuber/Dropbox/neuroscience/projects/disemb_project/")
 packages_to_load <- c("ARTool", "emmeans", "multcomp", "rcompanion", "ggplot2",
                       "psych", "knitr", "lsmeans", "ggsignif", "viridis",
                       "R.matlab", "viridisLite", "grid", "RColorBrewer",
-                      "scales", "lattice", "dplyr", "ggdist", "gghalves",
+                      "scales", "lattice", "dplyr", "tidyr", "ggdist", "gghalves",
                       "gridExtra", "stringr", "cowplot", "gridGraphics", "reshape",
-                      "purrr", "broom", "gt", "kableExtra", "tinytex")
+                      "purrr", "broom", "gt", "kableExtra", "tinytex", "officer", "flextable")
 
 for (pkg in packages_to_load) {
   if (!require(pkg, character.only = TRUE)) {
@@ -139,12 +139,11 @@ run_comp_syntax <- function(){
 
 # --- get_posthoc_results
 # post-hoc tests 
-
 # - input 
 # significant_tests_df ~ data frame: significant results 
-
 # - output 
 # posthoc_results ~ data frame: post hoc results 
+
 get_posthoc_results <- function(significant_tests_df) {
   if (nrow(significant_tests_df) == 0) return(NULL)
   
@@ -163,7 +162,8 @@ get_posthoc_results <- function(significant_tests_df) {
       Subjects = as.factor(rep(1:dim(out)[1], dim(out)[2]))
       Data = data.frame(Condition, Dat, Subjects)
       model <- art(Dat ~ Condition + Error(Subjects), data=Data)
-    } else if (test_type == "Per-Map Effect") {
+      
+    } else if (test_type == "Effect per map") { 
       thiscond_file <- paste0(test_name, ".txt")
       files <- file.path("microstates_statistics", paste0(c("dmt_", "harmine_", "placebo_"), thiscond_file))
       out_list <- lapply(files, readdat)
@@ -173,6 +173,7 @@ get_posthoc_results <- function(significant_tests_df) {
       Subjects = as.factor(rep(1:nrow(out), 3))
       Data = data.frame(Dat, Condition, Subjects)
       model <- art(Dat ~ Condition + Error(Subjects), data = Data)
+      
     } else if (test_type == "Syntax Transition") {
       dmt_mat = readMat(file.path("microstates_statistics", "coh_stats_syntax_1.mat"))$syntax
       harmine_mat = readMat(file.path("microstates_statistics", "coh_stats_syntax_2.mat"))$syntax
@@ -184,6 +185,7 @@ get_posthoc_results <- function(significant_tests_df) {
       Condition = as.factor(c(rep("DMT", length(d)), rep("harmine", length(h)), rep("placebo", length(p))))
       Data = data.frame(data, Condition, Subjects)
       model <- art(data ~ Condition + Error(Subjects), data=Data)
+      
     } else { return(NULL) }
     
     # post-hoc test with Holm correction
@@ -203,7 +205,7 @@ read_gev <- function(){
   gev_file_path <- file.path('microstates_statistics', 'gev.txt')
   if (!file.exists(gev_file_path)) { warning("gev.txt not found."); return(NULL) }
   dat <- read.delim(gev_file_path, header = FALSE, sep = ',')
-  dat <- dat %>% dplyr::rename(kvec = V1, gev = V2, kopt = V3) # Corrected rename call
+  dat <- dat %>% dplyr::rename(kvec = V1, gev = V2, kopt = V3) 
   p <- ggplot(as.data.frame(dat), aes(x=kvec, y=gev)) + geom_line(linewidth = 0.8, color = 'red') + labs(x="K", y = "GEV") + ylim(0.6, 0.9) + geom_hline(yintercept=dat$gev[dat$kopt == 1], linetype="dashed", color = "grey") + scale_x_continuous(breaks = seq(2, max(dat$kvec)), limits = c(2, max(dat$kvec))) + theme_classic() + theme(legend.position = "none")
   ggsave(file.path("microstates_figures", 'gev.pdf'), plot = p, device = 'pdf', height = 2, width = 2.5)
 }
@@ -343,7 +345,7 @@ mkplot_single_map <- function(thiscond_file, is_sig, posthoc_df = NULL){
     p <- p + theme(axis.text.x = element_blank(), axis.title.x = element_blank()) 
   }
   
-  if(tc == "occurrence"){ p <- p + ggtitle(paste0("M", mapnumber)) }
+  if(tc == "coverage"){ p <- p + ggtitle(paste0("M", mapnumber)) }
   
   return(p)
 }
@@ -454,64 +456,90 @@ mk_pval <- function(pvals) {
   )
 }
 
-# --- escape_latex_manual 
-# remove latex incompatible elements from text 
-
-# - input 
-# text_vector ~ character: pvalues text 
-
-# - output 
-# ~ character: pvalues text 
-escape_latex_manual <- function(text_vector) {
-  sapply(text_vector, function(text) {
-    text <- gsub("_", "\\_", text, fixed = TRUE)
-    return(text)
-  }, USE.NAMES = FALSE)
+# --- style_ft
+# shared styling for all output tables
+# - input
+# ft ~ flextable
+# - output
+# ~ flextable
+style_ft <- function(ft) {
+  ft %>%
+    theme_booktabs() %>%
+    fontsize(size = 9, part = "all") %>%
+    padding(padding.top = 1, padding.bottom = 1, part = "all") %>%
+    line_spacing(space = 0.9, part = "all") %>%
+    autofit()
 }
 
 # --- mk_anova_tables
-# create ANOVA tables 
-
-# - input 
-# all_results ~ data frame: all test results 
+# create ANOVA tables as editable Word tables
+# - input
+# all_results ~ data frame: all test results
 mk_anova_tables <- function(all_results) {
   test_types <- unique(all_results$TestType)
+  
   invisible(lapply(test_types, function(current_type) {
     table_data <- all_results %>% filter(TestType == current_type)
-    
-    # Use str_match to create a matrix of extracted parts
     matches <- str_match(table_data$TestName, "^([a-zA-Z]+)_(\\d+)$")
     
     formatted_data <- table_data %>%
       mutate(
         TestName_clean = case_when(
           TestName == "gfp_peaksfreq" ~ "GPF Peak Frequency",
-          # Check if the match was successful for this row
-          !is.na(matches[,1]) ~ paste0(str_to_title(matches[,2]), " M", matches[,3]),
+          !is.na(matches[, 1]) ~ paste0(str_to_title(matches[, 2]), " M", matches[, 3]),
           TRUE ~ gsub(" To ", " to ", str_to_title(gsub("_", " ", TestName)))
         ),
-        TestName_escaped = escape_latex_manual(TestName_clean),
         p_formatted = mk_pval(p.value),
         q_formatted = mk_pval(q.value),
         `df res` = round(df.res, 1),
         `F` = round(F.value, 2)
-      ) %>%
-      dplyr::select("Test Name" = TestName_escaped, "df", "df res", "F", "p-value" = p_formatted, "p-value (FDR)" = q_formatted, is_significant)
+      )
     
-    kbl_obj <- kable(formatted_data %>% dplyr::select(-is_significant), format = "latex", booktabs = TRUE, escape = FALSE) %>%
-      row_spec(which(formatted_data$is_significant), bold = TRUE) %>%
-      column_spec(1, width = "12em")
+    if (current_type == "Effect per map") {
+      
+      tbl <- formatted_data %>%
+        separate(TestName_clean, into = c("Metric", "Map"), sep = " ", remove = FALSE) %>%
+        arrange(Metric, Map) %>%
+        dplyr::select(Metric, Map, df, `df res`, `F`,
+                      "p-value" = p_formatted, "p-value (FDR)" = q_formatted,
+                      is_significant)
+      
+      grouped <- as_grouped_data(tbl, groups = "Metric")
+      sig_rows <- which(grouped$is_significant %in% TRUE)
+      
+      ft <- as_flextable(
+        grouped,
+        col_keys = setdiff(names(grouped), "is_significant")   
+      )
+      ft <- bold(ft, i = sig_rows, bold = TRUE)
+      
+    } else {
+      
+      tbl <- formatted_data %>%
+        dplyr::select("Test Name" = TestName_clean, df, `df res`, `F`,
+                      "p-value" = p_formatted, "p-value (FDR)" = q_formatted,
+                      is_significant)
+      
+      ft <- flextable(
+        tbl,
+        col_keys = setdiff(names(tbl), "is_significant")
+      )
+      ft <- bold(ft, i = which(tbl$is_significant), bold = TRUE)
+    }
     
-    filename <- file.path("microstates_results", paste0("microstates_res_", gsub(" ", "_", current_type), ".pdf"))
-    save_kable(kbl_obj, file = filename)
+    ft <- style_ft(ft)
+    
+    filename <- file.path("microstates_results",
+                          paste0("microstates_res_", gsub(" ", "_", current_type), ".docx"))
+    save_as_docx(ft, path = filename)
   }))
 }
-# --- mk_posthoc_tables
-# make posthoc tables 
 
-# - input 
-# all_posthoc_data ~ dataframe: posthoc data 
-# significant_findings ~ dataframe: significant posthoc results 
+# --- mk_posthoc_tables 
+# make posthoc tables as editable Word tables
+# - input
+# all_posthoc_data ~ dataframe: posthoc data
+# significant_findings ~ dataframe: significant posthoc results
 mk_posthoc_tables <- function(all_posthoc_data, significant_findings) {
   if (is.null(all_posthoc_data) || nrow(all_posthoc_data) == 0) {
     return(NULL)
@@ -520,100 +548,159 @@ mk_posthoc_tables <- function(all_posthoc_data, significant_findings) {
   significant_test_types <- unique(significant_findings$TestType)
   
   invisible(lapply(significant_test_types, function(current_type) {
-    posthoc_data_subset <- all_posthoc_data %>% 
-      filter(TestName %in% (significant_findings %>% filter(TestType == current_type) %>% pull(TestName)))
     
-    # Use str_match to create a matrix of extracted parts
+    posthoc_data_subset <- all_posthoc_data %>%
+      filter(TestName %in% (significant_findings %>%
+                              filter(TestType == current_type) %>%
+                              pull(TestName)))
+    
+    if (nrow(posthoc_data_subset) == 0) return(NULL)
+    
     matches <- str_match(posthoc_data_subset$TestName, "^([a-zA-Z]+)_(\\d+)$")
     
     formatted_posthoc_data <- posthoc_data_subset %>%
       mutate(
         TestName_clean = case_when(
           TestName == "gfp_peaksfreq" ~ "GPF Peak Frequency",
-          # Check if the match was successful for this row
-          !is.na(matches[,1]) ~ paste0(str_to_title(matches[,2]), " M", matches[,3]),
+          !is.na(matches[, 1]) ~ paste0(str_to_title(matches[, 2]), " (Map ", matches[, 3], ")"),
           TRUE ~ gsub(" To ", " to ", str_to_title(gsub("_", " ", TestName)))
         ),
-        TestName_escaped = escape_latex_manual(TestName_clean),
-        Comparison_escaped = escape_latex_manual(contrast),
+        Metric = if_else(!is.na(matches[, 1]), str_to_title(matches[, 2]), NA_character_),
+        MapNum = if_else(!is.na(matches[, 1]), as.numeric(matches[, 3]), NA_real_),
         p_formatted = mk_pval(p.value),
-        `t-ratio` = round(t.ratio, 2)
-      ) %>%
-      dplyr::select("Test Name" = TestName_escaped, "Comparison" = Comparison_escaped, "t-ratio", "Adjusted p-value" = p_formatted)
+        `t-ratio` = round(t.ratio, 2),
+        issig = p.value < 0.05,
+        Comparison = contrast %>%
+          str_replace_all(c(
+            "harmine" = "HAR",
+            "placebo" = "PLA",
+            "DMT"     = "DMT/HAR"
+          ))
+      )
     
-    kbl_posthoc_obj <- kable(formatted_posthoc_data, format = "latex", booktabs = TRUE, escape = FALSE) %>%
-      column_spec(1, width = "12em")
+    if (current_type == "Effect per map") {
+      
+      posthoc_dat <- formatted_posthoc_data %>%
+        arrange(Metric, MapNum) %>%
+        mutate(MapLabel = paste0("M", MapNum)) %>%
+        dplyr::select(Metric, "Map" = MapLabel, "Comparison", "t-ratio",
+                      "Adj p-value" = p_formatted, issig)
+      
+      grouped <- as_grouped_data(posthoc_dat, groups = "Metric")
+      
+    } else {
+      
+      posthoc_dat <- formatted_posthoc_data %>%
+        arrange(TestName_clean) %>%
+        dplyr::select("Test" = TestName_clean, "Comparison", "t-ratio",
+                      "Adj p-value" = p_formatted, issig)
+      
+      grouped <- as_grouped_data(posthoc_dat, groups = "Test")
+    }
     
-    filename <- file.path("microstates_results", paste0("microstates_res_posthoc_", gsub(" ", "_", current_type), ".pdf"))
-    save_kable(kbl_posthoc_obj, file = filename)
+    sig_rows <- which(grouped$issig %in% TRUE)
+    
+    ft <- as_flextable(
+      grouped,
+      col_keys = setdiff(names(grouped), "issig")   
+    )
+    ft <- bold(ft, i = sig_rows, bold = TRUE)
+    ft <- style_ft(ft)
+    
+    filename <- file.path("microstates_results",
+                          paste0("microstates_res_posthoc_", gsub(" ", "_", current_type), ".docx"))
+    save_as_docx(ft, path = filename)
   }))
 }
 
+
 if(!dir.exists("microstates_figures")){dir.create("microstates_figures")}
 if(!dir.exists("microstates_results")){dir.create("microstates_results")}
 
-# run ANOVA
-main_effect_tests <- c('hurst', 'mean_duration', 'markov', 'complexity', 'gfp_peaksfreq')
-all_files <- list.files("microstates_statistics", pattern = "\\.txt$")
-param_files <- all_files[grepl("occurrence|duration|coverage", all_files)]
-param_files <- param_files[!grepl("mean", param_files)]
-per_map_tests <- unique(gsub("^(dmt|harmine|placebo)_", "", param_files, ignore.case = TRUE))
-main_results <- purrr::map_dfr(main_effect_tests, run_getstats)
-per_map_results <- purrr::map_dfr(per_map_tests, run_stats_pm)
-syntax_results <- run_comp_syntax()
-all_results <- bind_rows(main_results, per_map_results, syntax_results)
+# --- run_stats 
+# runs all statistics
+run_stats <- function(){
+  main_effect_tests <- c('hurst', 'mean_duration', 'markov', 'complexity', 'gfp_peaksfreq')
+  all_files <- list.files("microstates_statistics", pattern = "\\.txt$")
+  param_files <- all_files[grepl("occurrence|duration|coverage", all_files)]
+  param_files <- param_files[!grepl("mean", param_files)]
+  per_map_tests <- unique(gsub("^(dmt|harmine|placebo)_", "", param_files, ignore.case = TRUE))
+  main_results <- purrr::map_dfr(main_effect_tests, run_getstats)
+  per_map_results <- purrr::map_dfr(per_map_tests, run_stats_pm)
+  syntax_results <- run_comp_syntax()
+  all_results <- bind_rows(main_results, per_map_results, syntax_results)
+  
+  # FDR-correction 
+  all_results$q.value <- p.adjust(all_results$p.value, method = "BH")
+  all_results$is_significant <- all_results$q.value < 0.05
+  save(all_results, file = file.path("microstates_results", "microstates_param_res.R"))
+  
+  return(all_results)
+}
 
-# FDR-correction 
-all_results$q.value <- p.adjust(all_results$p.value, method = "BH")
-all_results$is_significant <- all_results$q.value < 0.05
-save(all_results, file = file.path("microstates_results", "microstates_param_res.R"))
+# --- mk_figures
+# makes all figures
+mk_figures <- function(all_results, all_posthoc_results){
+  read_gev()
+  mk_main_effect_plots(all_results, all_posthoc_results)
+  mk_permap_plots(all_results, all_posthoc_results)
+  mk_syntax_plots(all_results, all_posthoc_results)
+}
 
+# --- mk_phtest
 # post-hoc testing 
-significant_findings <- all_results %>% filter(is_significant)
-all_posthoc_results <- get_posthoc_results(significant_findings)
-
-# make figures 
-read_gev()
-mk_main_effect_plots(all_results, all_posthoc_results)
-mk_permap_plots(all_results, all_posthoc_results)
-mk_syntax_plots(all_results, all_posthoc_results)
-
-# make tables 
-mk_anova_tables(all_results)
-mk_posthoc_tables(all_posthoc_results, significant_findings)
+mk_phtest <- function(all_results){
+  significant_findings <- all_results %>% filter(is_significant)
+  ph_results <- get_posthoc_results(significant_findings)
+  return(ph_results)
+}
 
 
 if(!dir.exists("microstates_figures")){dir.create("microstates_figures")}
 if(!dir.exists("microstates_results")){dir.create("microstates_results")}
 
-# run ANOVAS 
-main_effect_tests <- c('hurst', 'mean_duration', 'markov', 'complexity', 'gfp_peaksfreq')
-all_files <- list.files("microstates_statistics", pattern = "\\.txt$")
-param_files <- all_files[grepl("occurrence|duration|coverage", all_files)]
-param_files <- param_files[!grepl("mean", param_files)]
-per_map_tests <- unique(gsub("^(dmt|harmine|placebo)_", "", param_files, ignore.case = TRUE))
-main_results <- purrr::map_dfr(main_effect_tests, run_getstats)
-per_map_results <- purrr::map_dfr(per_map_tests, run_stats_pm)
-syntax_results <- run_comp_syntax()
-all_results <- bind_rows(main_results, per_map_results, syntax_results)
+# # run ANOVAS 
+# mk_statspm <- function(){
+#   main_effect_tests <- c('hurst', 'mean_duration', 'markov', 'complexity', 'gfp_peaksfreq')
+#   all_files <- list.files("microstates_statistics", pattern = "\\.txt$")
+#   param_files <- all_files[grepl("occurrence|duration|coverage", all_files)]
+#   param_files <- param_files[!grepl("mean", param_files)]
+#   per_map_tests <- unique(gsub("^(dmt|harmine|placebo)_", "", param_files, ignore.case = TRUE))
+#   main_results <- purrr::map_dfr(main_effect_tests, run_getstats)
+#   per_map_results <- purrr::map_dfr(per_map_tests, run_stats_pm)
+#   syntax_results <- run_comp_syntax()
+#   all_results <- bind_rows(main_results, per_map_results, syntax_results)
+#   return(all_results)
+# }
 
-# FDR-correction
-all_results$q.value <- p.adjust(all_results$p.value, method = "BH")
-all_results$is_significant <- all_results$q.value < 0.05
-save(all_results, file = file.path("microstates_results", "microstates_param_res.R"))
+# --- mk_posthoc_table
+# make a posthoc results table 
+# --- input
+# all_results ~ data frame: all posthoc results
+mk_posthoc_table <- function(all_results){
+  significant_findings <- all_results %>% filter(is_significant)
+  all_posthoc_results <- get_posthoc_results(significant_findings)
+  mk_posthoc_tables(all_posthoc_results, significant_findings)
+}
 
-# posthoc testing 
-significant_findings <- all_results %>% filter(is_significant)
-save(all_results, file = file.path("microstates_results", "microstates_param_res.R"))
+# run statistics
+all_results <- run_stats()
 
-all_posthoc_results <- get_posthoc_results(significant_findings)
+# run posthoc tests
+ph_results <- mk_phtest(all_results)
 
 # make figures
-read_gev()
-mk_main_effect_plots(all_results, all_posthoc_results)
-mk_permap_plots(all_results, all_posthoc_results)
-mk_syntax_plots(all_results, all_posthoc_results)
+mk_figures(all_results, ph_results)
 
-# make tables 
+# make tables
 mk_anova_tables(all_results)
-mk_posthoc_tables(all_posthoc_results, significant_findings)
+mk_posthoc_table(all_results)
+
+# make figures per map
+mk_figpm(all_results, ph_results)
+
+# make ANOVA table
+mk_anova_tables(all_results)
+
+# make posthoc table
+mk_posthoc_table(all_results)
